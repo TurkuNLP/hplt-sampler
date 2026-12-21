@@ -5,3 +5,4 @@ hplt-sampler.conf
 test.jsonl
 __pycache__/
 count-runs/
+strata-runs/

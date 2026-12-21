@@ -1,0 +1,20 @@
+#!/bin/bash
+# Driver job for stratify_all.py: sleeps and submits, one core. Usage (from the directory
+# that should hold the run directories):
+#   sbatch --account=project_462001491 /path/to/sl-stratify-all --strata ... --seed N
+#SBATCH --job-name=hplt_stratify-all
+#SBATCH --partition=small
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=1
+#SBATCH --mem=2G
+#SBATCH --time=72:00:00
+set -euo pipefail
+# Slurm runs a spooled copy of this script, so find the clone from the submitted command
+HERE="${SAMPLER_HOME:-}"
+if [[ -z "${HERE}" && -n "${SLURM_JOB_ID:-}" ]]; then
+  HERE="$(dirname "$(scontrol show job "${SLURM_JOB_ID}" | sed -n 's/^ *Command=\([^ ]*\).*/\1/p')")"
+fi
+HERE="$(cd "${HERE:-$(dirname "$(readlink -f "$0")")}" && pwd)"
+set -a; source "${HERE}/hplt-sampler.conf"; set +a
+exec "${PYTHON:-python3}" -u "${HERE}/stratify_all.py" "$@"

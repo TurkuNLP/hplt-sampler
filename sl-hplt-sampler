@@ -49,6 +49,18 @@ case "${MODE}" in
   plan)
     "${PYTHON}" -u "${HERE}/plan.py" "${RUNDIR}"
     ;;
+  strata-count|strata-sample)
+    TASK_FILE=$(printf '%s/tasks/strata-%03d.txt' "${RUNDIR}" "${SLURM_ARRAY_TASK_ID:?array task id}")
+    failed=0
+    while IFS= read -r SHARD; do
+      [[ -z "${SHARD}" ]] && continue
+      "${PYTHON}" -u "${HERE}/stratify.py" "${MODE#strata-}" "${RUNDIR}" "${SHARD}" || failed=$((failed + 1))
+    done < "${TASK_FILE}"
+    (( failed == 0 )) || { echo "[WORKER] ${failed} shard(s) failed" >&2; exit 1; }
+    ;;
+  strata-plan|strata-final)
+    "${PYTHON}" -u "${HERE}/stratify.py" "${MODE#strata-}" "${RUNDIR}"
+    ;;
   index)
     "${PYTHON}" -u "${HERE}/plan.py" "${RUNDIR}" --index-only
     ;;
