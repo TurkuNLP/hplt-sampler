@@ -7,6 +7,8 @@
 # The sample lands at <DEST_PREFIX>/<corpus>/<lang>/<wds>-n<n_samples>-s<seed>/ as
 #   samples.jsonl.zst  run.json  plan.jsonl  shard_list.txt  [shard_inventory.tsv]
 #   validation.json  SHA256SUMS
+# Stratified runs land at <DEST_PREFIX>/<corpus>/<lang>/<subset>-<wds>-strata-<plugin>-b<M>Mc-s<seed>/
+#   with classes.tsv, distribution.tsv, strata.py and strata-plan.json instead of plan.jsonl.
 # Contract: publish only samples others will read (not intermediates of one build);
 # only runs that pass validate.py are published, and a published sample
 # is never overwritten (an existing destination aborts the publish).
@@ -27,10 +29,16 @@ echo "[PUBLISH] Validating ${RUNDIR}"
 DEST_REL=$("${PYTHON}" - "${RUNDIR}/run.json" <<'PY'
 import json, sys
 r = json.load(open(sys.argv[1]))
-n = r.get("n_samples", "default")
-n = "1000000" if n == "default" else n
 wds = str(r.get("wds", "all")).replace(",", "+")
-print("{}/{}/{}-n{}-s{}".format(r["corpus"], r["lang"], wds, n, r["seed"]))
+if r.get("mode") == "stratified":
+    import os
+    subset = os.path.basename(os.path.normpath(r["local_root"]))
+    strata = os.path.splitext(os.path.basename(r["strata_source"]))[0]
+    print("{}/{}/{}-{}-strata-{}-b{:g}Mc-s{}".format(r["corpus"], r["lang"], subset, wds, strata, r["budget_chars"] / 1e6, r["seed"]))
+else:
+    n = r.get("n_samples", "default")
+    n = "1000000" if n == "default" else n
+    print("{}/{}/{}-n{}-s{}".format(r["corpus"], r["lang"], wds, n, r["seed"]))
 PY
 )
 DEST="${DEST_PREFIX}/${DEST_REL}"
@@ -49,7 +57,8 @@ trap 'rm -rf "${STAGE}"' EXIT
 echo "[PUBLISH] Compressing samples.jsonl"
 zstd -q -T8 -10 "${RUNDIR}/samples.jsonl" -o "${STAGE}/samples.jsonl.zst"
 zstd -q -t "${STAGE}/samples.jsonl.zst"
-for f in run.json plan.jsonl shard_list.txt shard_inventory.tsv validation.json; do
+for f in run.json plan.jsonl shard_list.txt shard_inventory.tsv validation.json \
+         classes.tsv distribution.tsv strata.py strata-plan.json; do
   [[ -f "${RUNDIR}/${f}" ]] && cp "${RUNDIR}/${f}" "${STAGE}/"
 done
 (cd "${STAGE}" && sha256sum -- * > SHA256SUMS)

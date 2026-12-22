@@ -37,12 +37,25 @@ def main():
     if check(results, "run record", os.path.exists(run_path), run_path):
         with open(run_path, encoding="utf-8") as fh:
             run = json.load(fh)
-    check(results, "per-shard samples removed", not os.path.isdir(os.path.join(rd, "samples")),
-          "samples/ absent (concat completed)")
+    stratified = run is not None and run.get("mode") == "stratified"
+    if not stratified:
+        check(results, "per-shard samples removed", not os.path.isdir(os.path.join(rd, "samples")),
+              "samples/ absent (concat completed)")
 
     planned = None
     extract = run is not None and run.get("mode") == "extract"
-    if extract:
+    dist_classes = None
+    if stratified:
+        dist_path = os.path.join(rd, "distribution.tsv")
+        if check(results, "distribution", os.path.exists(dist_path), dist_path):
+            with open(dist_path, encoding="utf-8") as fh:
+                head = fh.readline().rstrip("\n").split("\t")
+                dist = [dict(zip(head, ln.rstrip("\n").split("\t"))) for ln in fh if ln.strip()]
+            dist_classes = {d["class"]: int(d["sampled_docs"]) for d in dist}
+            planned = sum(dist_classes.values())
+            short = [d["class"] for d in dist if d["short"] == "True"]
+            check(results, "no class short of quota", not short, " ".join(short) or "none short")
+    elif extract:
         with open(os.path.join(rd, "ids.txt"), encoding="utf-8") as fh:
             wanted = {ln.strip() for ln in fh if ln.strip()}
         planned = len(wanted)
@@ -61,6 +74,7 @@ def main():
     bad = 0
     no_id = 0
     ids = set()
+    order = []
     dup = 0
     sha = hashlib.sha256()
     with open(samples_path, "rb") as fh:
@@ -75,6 +89,8 @@ def main():
                 bad += 1
                 continue
             rid = rec.get("id") if isinstance(rec, dict) else None
+            if stratified:
+                order.append(rid)
             if rid is None:
                 no_id += 1
             elif rid in ids:
@@ -87,6 +103,15 @@ def main():
     if extract:
         check(results, "ids exactly the requested ones", ids == wanted,
               "{} requested, {} found, {} not requested".format(len(wanted), len(ids & wanted), len(ids - wanted)))
+    if stratified and dist_classes is not None:
+        with open(os.path.join(rd, "classes.tsv"), encoding="utf-8") as fh:
+            fh.readline()
+            rows = [ln.rstrip("\n").split("\t") for ln in fh if ln.strip()]
+        per = {}
+        for r in rows:
+            per[r[1]] = per.get(r[1], 0) + 1
+        check(results, "classes.tsv lines up with the records", [r[0] for r in rows] == order and per == dist_classes,
+              "{} rows, {} records; per-class counts {}".format(len(rows), len(order), "match" if per == dist_classes else "DIFFER"))
     if planned is not None:
         check(results, "count matches plan" if not extract else "count matches id list", n == planned,
               "{} records, {} {}".format(n, planned, "requested" if extract else "planned"))
@@ -113,6 +138,8 @@ def main():
                     st = subprocess.check_output(["stat", "-c", "%s\t%y", path]).decode().strip().split("\t")
                 except subprocess.CalledProcessError:
                     st = None
+                if st is not None and mtime.isdigit():  # stratified inventories store epoch seconds
+                    st[1] = str(int(os.stat(path).st_mtime))
                 if st is None or st[0] != size or st[1] != mtime:
                     changed.append(path)
         # informational: the sample stays valid, but a rerun would not reproduce it
