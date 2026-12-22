@@ -203,7 +203,7 @@ def cmd_sample(a):
     with open(os.path.join(a.rundir, "strata-counts", fname + ".json"), encoding="utf-8") as fh:
         pass1 = json.load(fh)
     expect = {c: v[0] for c, v in pass1["classes"].items()}
-    if docs != pass1["docs"] or seen != expect:
+    if docs != pass1["docs"] or (take and seen != expect):  # with nothing to take, classes are not read
         print("[STRAT-SAMPLE] ERROR: {} read differently in pass 2 ({} docs vs {}); the shard changed?".format(
             fname, docs, pass1["docs"]), file=sys.stderr)
         return 4

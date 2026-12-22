@@ -2,6 +2,7 @@
 
     hplt-stratify LANG --strata strata/register_classes.py [--budget-chars 1e9]
                        [--floor-chars 20e6] [--seed N] [--local-root ROOT] [--wds 5-10]
+    hplt-stratify --resume RUNDIR [--sample-mem 12G] [--time-factor 2]
 
 Budget and floor are in characters of the "text" field. Stages, all submitted at once
 with afterok: strata-count array (pass 1) -> plan -> strata-sample array (pass 2) ->
@@ -20,7 +21,75 @@ from datetime import datetime, timezone
 from submit import (HERE, V4_DEFAULT_ROOT, default_max_tasks, die, git, hms, list_shards, log, pack,
                     run_jobs_queued, sbatch, user_jobs, walltime, write_run)
 
+def sample_mem_gb(rundir, bytes_per_char=10.0):
+    """Memory for a pass-2 task: the largest shard's drawn records (planned docs x mean
+    chars per doc x raw bytes per char; CJK lines run ~9 bytes per text char)."""
+    with open(os.path.join(rundir, "strata-plan.json"), encoding="utf-8") as fh:
+        plan = json.load(fh)
+    per = {}
+    for e in plan["classes"].values():
+        cpd = e["chars"] / max(1, e["docs"])
+        for s, k in e["shards"].items():
+            per[s] = per.get(s, 0) + k * cpd
+    return max(2, int(max(per.values(), default=0) * bytes_per_char * 1.25 / 1e9) + 2)
+
+
+def resume(rundir, a):
+    """Resubmit a stratified run from its first unfinished stage; finished shards skip."""
+    import glob
+    rundir = os.path.abspath(rundir)
+    run = json.load(open(os.path.join(rundir, "run.json"), encoding="utf-8"))
+    if run_jobs_queued(run["tag"]):
+        die("jobs of this run are queued already")
+    shards = [ln.strip().split("/")[-1] for ln in open(os.path.join(rundir, "shard_list.txt"), encoding="utf-8") if ln.strip()]
+    ntasks = len(glob.glob(os.path.join(rundir, "tasks", "strata-*.txt")))
+    counted = sum(os.path.exists(os.path.join(rundir, "strata-counts", s + ".json")) for s in shards)
+    sampled = sum(os.path.exists(os.path.join(rundir, "strata-samples", s + ".seen.json")) for s in shards)
+    has_plan = os.path.exists(os.path.join(rundir, "strata-plan.json"))
+    stages = ["strata-count", "strata-plan", "strata-sample", "strata-final"]
+    first = 0 if counted < len(shards) else 1 if not has_plan else 2 if sampled < len(shards) else 3
+    sizes = []
+    for i in range(ntasks):
+        tf = os.path.join(rundir, "tasks", "strata-{:03d}.txt".format(i))
+        sizes.append(sum(os.path.getsize(x.strip()) for x in open(tf, encoding="utf-8") if x.strip()))
+    t = hms(int(min(72 * 3600, walltime(max(sizes), True) * a.time_factor)))
+    smem = a.sample_mem or ("{}G".format(sample_mem_gb(rundir)) if has_plan else os.environ.get("STRATA_SAMPLE_MEM", "16G"))
+    log("{}: {}/{} counted, plan {}, {}/{} sampled; resuming from {}; task time {}, sample mem {}".format(
+        run["lang"], counted, len(shards), "yes" if has_plan else "no", sampled, len(shards), stages[first], t, smem))
+    if a.dry_run:
+        return 0
+    account = os.environ.get("ACCOUNT", "")
+    partition = os.environ.get("WORKER_PARTITION", "small")
+    env = dict(os.environ, RUNDIR=rundir, SAMPLER_HOME=HERE)
+    common = ["--account=" + account, "--partition=" + partition, "--export=ALL"]
+    arr = "--array=0-{}".format(ntasks - 1)
+    extra = {"strata-count": [arr, "--mem=" + os.environ.get("STRATA_MEM", "2G"), "--time=" + t],
+             "strata-plan": ["--mem=4G", "--time=00:30:00"],
+             "strata-sample": [arr, "--mem=" + smem, "--time=" + t],
+             "strata-final": ["--mem=16G", "--time=02:00:00"]}
+    jobs, j = {}, None
+    for mode in stages[first:]:
+        logs = os.path.join(rundir, "logs", "{}_%A_%a.out".format(mode))
+        dep = ["--dependency=afterok:" + j, "--kill-on-invalid-dep=yes"] if j else []
+        j = sbatch(common + ["--job-name=hplt_{}-{}".format(mode, run["tag"]), "--output=" + logs, "--error=" + logs]
+                   + dep + extra[mode] + [os.path.join(HERE, "sl-hplt-sampler")], dict(env, MODE=mode))
+        jobs[mode] = j
+        log("submitted {} job {}".format(mode, j))
+    run["submissions"].append({"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "jobs": jobs,
+                               "tasks": ntasks, "resume": True})
+    write_run(rundir, run)
+    return 0
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--resume":
+        r = argparse.ArgumentParser(prog="hplt-stratify --resume")
+        r.add_argument("--resume", dest="rundir", required=True)
+        r.add_argument("--sample-mem", default=None, help="pass-2 memory (default: sized from the plan)")
+        r.add_argument("--time-factor", type=float, default=1.0, help="multiply task time limits")
+        r.add_argument("--dry-run", action="store_true")
+        ra = r.parse_args()
+        return resume(ra.rundir, ra)
     p = argparse.ArgumentParser(prog="hplt-stratify", description="Stratified sample of one HPLT language on Slurm.")
     p.add_argument("lang")
     p.add_argument("--strata", required=True, help="strata plug-in (a .py defining classifier(lang))")
